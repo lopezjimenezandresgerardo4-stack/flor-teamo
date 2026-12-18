@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Flor de "Te amo" — Hojas de rosa</title>
+  <style>
+    html, body {
+      margin: 0; width: 100%; height: 100%; overflow: hidden;
+      background: #07070a; font-family: system-ui, sans-serif; color: #fff; user-select: none;
+    }
+    canvas { display: block; cursor: grab; }
+    canvas:active { cursor: grabbing; }
+    .hud, .counter {
+      position: fixed; font-size: 13px; background: rgba(0,0,0,0.55);
+      padding: 7px 11px; border-radius: 9px; pointer-events: none;
+    }
+    .hud { left: 16px; bottom: 14px; color: rgba(255,255,255,0.85); }
+    .counter { top: 16px; right: 16px; color: #ffc2d1; }
+    #err {
+      position: fixed; inset: 20px; display: none; white-space: pre-wrap;
+      background: rgba(120, 0, 20, 0.9); color: #fff; padding: 16px; border-radius: 10px;
+      font-family: Consolas, monospace; font-size: 13px; z-index: 99;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div class="counter" id="counter">Idiomas: 0 · Pétalos: 0</div>
+  <div class="hud">Arrastra para girar · Rueda para zoom · Doble clic para reiniciar</div>
+  <div id="err"></div>
+
+  <script>
+    const errBox = document.getElementById("err");
+    window.addEventListener("error", (e) => {
+      errBox.style.display = "block";
+      errBox.textContent = "Error JS: " + e.message + " (línea " + e.lineno + ")";
+    });
+
+    const canvas = document.getElementById("c");
+    const ctx = canvas.getContext("2d", { alpha: false });
+    const counterEl = document.getElementById("counter");
+
+    const phrases = [
+      "Te amo", "I love you", "Je t'aime", "Ti amo", "Ich liebe dich",
+      "Eu te amo", "愛してる", "사랑해", "我爱你", "أحبك",
+      "Я тебя люблю", "Σ' αγαπώ", "Mahal kita", "Miluji tě", "Kocham cię"
+    ];
+
+    const spriteCache = new Map();
+    function getTextSprite(text, hue, light = 74) {
+      const key = text + "|" + hue + "|" + light;
+      if (spriteCache.has(key)) return spriteCache.get(key);
+      const off = document.createElement("canvas");
+      off.width = 160;
+      off.height = 36;
+      const octx = off.getContext("2d");
+      octx.font = "600 20px system-ui, sans-serif";
+      octx.textAlign = "center";
+      octx.textBaseline = "middle";
+      octx.fillStyle = "hsl(" + hue + ", 88%, " + light + "%)";
+      octx.fillText(text, 80, 18);
+      spriteCache.set(key, off);
+      return off;
+    }
+
+    function makeLeafSprite(hue) {
+      const off = document.createElement("canvas");
+      off.width = 128;
+      off.height = 64;
+      const octx = off.getContext("2d");
+
+      const grad = octx.createLinearGradient(8, 32, 120, 32);
+      grad.addColorStop(0, "hsla(" + hue + ", 65%, 26%, 0.95)");
+      grad.addColorStop(0.55, "hsla(" + (hue + 6) + ", 62%, 42%, 0.95)");
+      grad.addColorStop(1, "hsla(" + (hue + 12) + ", 58%, 52%, 0.85)");
+
+      octx.beginPath();
+      octx.moveTo(8, 32);
+      octx.quadraticCurveTo(46, 4, 120, 32);
+      octx.quadraticCurveTo(46, 60, 8, 32);
+      octx.closePath();
+      octx.fillStyle = grad;
+      octx.fill();
+
+      octx.lineWidth = 1.6;
+      octx.strokeStyle = "hsla(" + (hue + 18) + ", 70%, 62%, 0.75)";
+      octx.stroke();
+
+      octx.beginPath();
+      octx.moveTo(12, 32);
+      octx.quadraticCurveTo(64, 30, 112, 32);
+      octx.lineWidth = 1.5;
+      octx.strokeStyle = "hsla(" + (hue + 20) + ", 75%, 70%, 0.8)";
+      octx.stroke();
+
+      octx.lineWidth = 1;
+      octx.strokeStyle = "hsla(" + (hue + 15) + ", 65%, 65%, 0.55)";
+      for (const x of [36, 58, 80]) {
+        octx.beginPath();
+        octx.moveTo(x, 32);
+        octx.lineTo(x + 14, 19);
+        octx.moveTo(x, 32);
+        octx.lineTo(x + 14, 45);
+        octx.stroke();
+      }
+      return off;
+    }
+
+    const leafSpriteA = makeLeafSprite(140);
+    const leafSpriteB = makeLeafSprite(152);
+
+    let width = 0, height = 0, dpr = 1;
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+      width = window.innerWidth;
+      height = window.innerHeight;
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      canvas.style.width = width + "px";
+      canvas.style.height = height + "px";
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    resize();
+    window.addEventListener("resize", resize);
+
+    let rotY = 0, tiltX = 0.28, zoom = 0.95;
+    let dragging = false, lastX = 0, lastY = 0, bloom = 0;
+
+    canvas.addEventListener("pointerdown", e => { dragging = true; lastX = e.clientX; lastY = e.clientY; });
+    window.addEventListener("pointermove", e => {
+      if (!dragging) return;
+      rotY += (e.clientX - lastX) * 0.009;
+      tiltX = Math.max(-1.1, Math.min(1.2, tiltX + (e.clientY - lastY) * 0.007));
+      lastX = e.clientX; lastY = e.clientY;
+    });
+    window.addEventListener("pointerup", () => { dragging = false; });
+    canvas.addEventListener("wheel", e => {
+      e.preventDefault();
+      zoom = Math.max(0.45, Math.min(2.2, zoom - e.deltaY * 0.001));
+    }, { passive: false });
+    canvas.addEventListener("dblclick", () => { rotY = 0; tiltX = 0.28; zoom = 0.95; bloom = 0; });
+
+    const totalPetals = 190;
+    const goldenAngle = 2.39996323;
+    const petals = Array.from({ length: totalPetals }, (_, i) => {
+      const t = i / totalPetals;
+      const r = Math.sqrt(t) * 285;
+      const theta = i * goldenAngle;
+      const hue = 332 + (i % 5) * 8;
+      const phrase = phrases[i % phrases.length];
+      return {
+        x: Math.cos(theta) * r,
+        y: -Math.sin(t * Math.PI) * 75 + Math.pow(t, 1.7) * 45 - 65,
+        z: Math.sin(theta) * r,
+        t,
+        sprite: getTextSprite(phrase, hue, 74)
+      };
+    });
+
+    const stemCurve = Array.from({ length: 41 }, (_, i) => {
+      const k = i / 40;
+      return {
+        x: Math.sin(k * Math.PI * 1.4) * 14,
+        y: -25 + k * 270,
+        z: Math.cos(k * Math.PI * 1.2) * 10
+      };
+    });
+
+    const branchCurve = Array.from({ length: 19 }, (_, i) => {
+      const k = i / 18;
+      return {
+        x: 6 + k * 95,
+        y: 115 + k * 75,
+        z: Math.sin(k * 3) * 10
+      };
+    });
+
+    const leaves = [
+      { x: -12, y: 78,  z: 8,  angle: Math.PI - 0.35, scale: 1.05, sprite: leafSpriteA },
+      { x: -58, y: 62,  z: 14, angle: Math.PI - 0.55, scale: 0.85, sprite: leafSpriteB },
+      { x: 14,  y: 112, z: -8, angle: 0.32,           scale: 1.08, sprite: leafSpriteB },
+      { x: 66,  y: 128, z: -4, angle: 0.45,           scale: 0.86, sprite: leafSpriteA },
+      { x: -10, y: 168, z: -6, angle: Math.PI + 0.25, scale: 1.02, sprite: leafSpriteA },
+      { x: 96,  y: 186, z: 6,  angle: 0.55,           scale: 0.92, sprite: leafSpriteB },
+      { x: 138, y: 196, z: 10, angle: 0.25,           scale: 0.72, sprite: leafSpriteA }
+    ];
+
+    function projectPoint(pt, cosY, sinY, cosX, sinX, fov, cx, cy, zoom) {
+      const x1 = pt.x * cosY - pt.z * sinY;
+      const z1 = pt.x * sinY + pt.z * cosY;
+      const y2 = pt.y * cosX - z1 * sinX;
+      const z2 = pt.y * sinX + z1 * cosX;
+      const d = (fov / (fov + z2 + 280)) * zoom;
+      return { sx: cx + x1 * d, sy: cy + y2 * d, d, z: z2 };
+    }
+
+    const drawList = [];
+
+    function render() {
+      ctx.fillStyle = "#07070a";
+      ctx.fillRect(0, 0, width, height);
+
+      if (!dragging) rotY += 0.01;
+      bloom = Math.min(1, bloom + 0.035);
+      const eased = 1 - Math.pow(1 - bloom, 3);
+
+      const cosY = Math.cos(rotY), sinY = Math.sin(rotY);
+      const cosX = Math.cos(tiltX), sinX = Math.sin(tiltX);
+      const fov = 560;
+      const cx = width * 0.5;
+      const cy = height * 0.38;
+
+      const drawCurve = (curve, lineWidth) => {
+        const limit = Math.max(2, Math.floor(curve.length * bloom));
+        ctx.beginPath();
+        for (let i = 0; i < limit; i++) {
+          const pt = { x: curve[i].x * eased, y: curve[i].y * eased, z: curve[i].z * eased };
+          const p = projectPoint(pt, cosY, sinY, cosX, sinX, fov, cx, cy, zoom);
+          if (i === 0) ctx.moveTo(p.sx, p.sy);
+          else ctx.lineTo(p.sx, p.sy);
+        }
+        ctx.strokeStyle = "#2d9d68";
+        ctx.lineWidth = lineWidth * zoom;
+        ctx.lineCap = "round";
+        ctx.stroke();
+      };
+
+      drawCurve(stemCurve, 9);
+      drawCurve(branchCurve, 6);
+
+      drawList.length = 0;
+
+      const activeLeaves = Math.floor(leaves.length * bloom);
+      for (let i = 0; i < activeLeaves; i++) {
+        const lf = leaves[i];
+        const pt = { x: lf.x * eased, y: lf.y * eased, z: lf.z * eased };
+        const p = projectPoint(pt, cosY, sinY, cosX, sinX, fov, cx, cy, zoom);
+        drawList.push({
+          type: "leaf", z: p.z, sx: p.sx, sy: p.sy,
+          w: 112 * lf.scale * p.d, h: 56 * lf.scale * p.d,
+          angle: lf.angle + Math.sin(rotY) * 0.18, sprite: lf.sprite, alpha: 0.92
+        });
+      }
+
+      const activePetals = Math.max(1, Math.floor(totalPetals * bloom));
+      for (let i = 0; i < activePetals; i++) {
+        const pt = petals[i];
+        const pPt = { x: pt.x * eased, y: pt.y * eased, z: pt.z * eased };
+        const p = projectPoint(pPt, cosY, sinY, cosX, sinX, fov, cx, cy, zoom);
+        const sc = Math.max(0.45, Math.min(1.4, p.d * (0.78 + (1 - pt.t) * 0.5)));
+        drawList.push({
+          type: "text", z: p.z, sx: p.sx, sy: p.sy,
+          w: 118 * sc, h: 26 * sc, angle: 0, sprite: pt.sprite,
+          alpha: Math.max(0.42, Math.min(0.98, 0.42 + p.d * 0.45))
+        });
+      }
+
+      drawList.sort((a, b) => a.z - b.z);
+
+      for (let i = 0; i < drawList.length; i++) {
+        const it = drawList[i];
+        ctx.globalAlpha = it.alpha;
+        if (it.type === "leaf") {
+          ctx.save();
+          ctx.translate(it.sx, it.sy);
+          ctx.rotate(it.angle);
+          ctx.drawImage(it.sprite, -it.w * 0.5, -it.h * 0.5, it.w, it.h);
+          ctx.restore();
+        } else {
+          ctx.drawImage(it.sprite, it.sx - it.w * 0.5, it.sy - it.h * 0.5, it.w, it.h);
+        }
+      }
+      ctx.globalAlpha = 1;
+
+      counterEl.textContent = "Idiomas: " + phrases.length + " · Pétalos: " + activePetals + "/" + totalPetals;
+      requestAnimationFrame(render);
+    }
+
+    render();
+  </script>
+</body>
+</html>
